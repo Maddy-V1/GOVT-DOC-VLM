@@ -1,30 +1,64 @@
 #!/bin/bash
 # ============================================================
-#  START MODEL SERVER — doc-qwen3.5-27b
-#  Run this on GPU workstation BEFORE starting backend
-#  A4000: 16GB VRAM + 86GB shared — FP8 fits cleanly in VRAM
+#  SETUP & RUN — doc-qwen3.5-27b (HF Inference API)
+# ============================================================
+#
+# What this script does:
+#   1. Installs backend dependencies
+#   2. Prepares .env from .env.example if missing
+#   3. Starts FastAPI backend
+#
+# Usage:
+#   bash start_model.sh
+#
 # ============================================================
 
-# Install only if transformers serve command not found
-if ! python -c "import transformers; from transformers.commands.transformers_cli import main" &>/dev/null; then
-  echo "Installing transformers serving support..."
-  pip install "transformers[serving] @ git+https://github.com/huggingface/transformers.git@main" \
-      torchvision pillow accelerate huggingface_hub --quiet
+set -e  # exit on any error
+
+echo "============================================================"
+echo "  Qwen3.5-27B Hugging Face Setup"
+echo "============================================================"
+echo ""
+
+# ── Step 1: Install backend dependencies ──────────────────
+echo ""
+echo "📦 Installing backend dependencies..."
+pip install -r backend/requirements.txt --quiet
+echo "✓ Backend dependencies installed"
+
+# ── Step 2: Prepare .env ───────────────────────────────────
+echo ""
+if [ -f ".env" ]; then
+    echo "✓ .env already present"
 else
-  echo "✓ Transformers already installed, skipping."
+    cp .env.example .env
+    echo "✓ Created .env from .env.example"
+fi
+
+# ── Step 3: Remind token setup ─────────────────────────────
+if grep -q "HF_TOKEN=hf_x" .env; then
+    echo ""
+    echo "⚠️  .env still has placeholder HF_TOKEN."
+    echo "   Set HF_TOKEN in .env to use real Hugging Face inference."
+    echo "   Without token, backend falls back to mock mode."
 fi
 
 echo ""
-echo "Starting Qwen3.5-27B-FP8 model server on port 8000..."
-echo "Model will download from HuggingFace on first run (~14GB)"
+echo "ℹ️  Runtime mode selection:"
+echo "   - HF token present -> real HF model"
+echo "   - token missing or USE_MOCK/FORCE_MOCK -> mock mode"
 echo ""
 
-transformers serve \
-    --force-model Qwen/Qwen3.5-27B-FP8 \
-    --port 8000 \
-    --continuous-batching
+# ── Step 4: Start backend ─────────────────────────────────
+echo "============================================================"
+echo "  Starting backend server on port 8001..."
+echo "  Use frontend stream endpoint for page-by-page live updates"
+echo "============================================================"
+echo ""
 
-# ── After model server is running ──────────────────────────
-# 1. In config.py set: USE_MOCK = False
-# 2. Start backend: uvicorn main:app --port 8001 --reload
-# 3. Start frontend: npm run dev
+cd backend
+python -m uvicorn main:app --port 8001 --reload
+
+# ── After running ─────────────────────────────────────────
+# 1. Start frontend: cd frontend && npm install && npm run dev
+# 2. Open http://localhost:5173

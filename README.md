@@ -1,139 +1,110 @@
-# Govt Doc VLM — Qwen 3.5 Document Extractor
+# Govt Doc VLM — Qwen 3.5 Streaming Extractor
 
-PDF scanned document → page images → structured text using Qwen 3.5 VLM models.
+Upload scanned PDFs, process each page independently, and stream results live to the UI.
 
-## Folder Structure
+The backend now uses Hugging Face Inference API (`Qwen/Qwen3.5-27B`) when `HF_TOKEN` is available. If token is missing, it automatically falls back to mock mode.
 
-```
-govt-doc-vlm/
-├── doc-qwen3.5-27b/          ← 27B model version (fits in 16GB VRAM cleanly)
-│   ├── backend/
-│   │   ├── config.py         ← ONLY file that differs between folders
-│   │   ├── main.py           ← FastAPI app
-│   │   ├── pdf_processor.py  ← PDF → images
-│   │   ├── model_client.py   ← calls local Qwen model via plain HTTP (no cloud)
-│   │   ├── mock_client.py    ← fake output for laptop testing
-│   │   └── requirements.txt
-│   ├── frontend/             ← React + Vite app
-│   └── start_model.sh        ← run this on GPU machine first
-│
-└── doc-qwen3.5-122b-a10b/    ← 122B model version (uses VRAM + shared RAM)
-    ├── backend/              ← same files, config.py has different model name
-    ├── frontend/             ← same frontend, port 8002
-    └── start_model.sh
-```
+## What Changed
 
----
+- Inference backend migrated from local GGUF runtime to Hugging Face API.
+- New streaming endpoint: `POST /process/stream` returns page-by-page NDJSON events.
+- Frontend renders pages as soon as each page completes.
+- Per-page failures do not stop the whole document pipeline.
+- Each page includes optional raw reasoning text for popup view.
 
-## What is different between the two folders?
+## Runtime Mode Selection
 
-| File | 27B | 122B |
-|---|---|---|
-| `config.py` MODEL_NAME | `Qwen/Qwen3.5-27B-FP8` | `Qwen/Qwen3.5-122B-A10B` |
-| `config.py` BACKEND_PORT | `8001` (reference only) | `8002` (reference only) |
-| `start_model.sh` | loads 27B | loads 122B |
-| Everything else | identical | identical |
+Runtime mode is automatic:
 
----
+- `FORCE_MOCK=true` -> always mock
+- `USE_MOCK=true` -> mock
+- `HF_TOKEN` present and mock flags false -> Hugging Face
+- otherwise -> mock
 
-## Workstation Hardware (A4000)
+Check mode via `GET /` health endpoint.
 
-- 16GB VRAM (internal) + 86GB shared RAM = **102GB effective**
-- 27B FP8 model = ~14GB → fits in VRAM cleanly
-- 122B model = ~65GB → loads across VRAM + shared RAM via device_map=auto
+## Quick Start
 
----
-
-## Step 1 — Laptop Setup (no model, full UI testing)
+### 1. Backend
 
 ```bash
-# Backend
 cd doc-qwen3.5-27b/backend
-python3 -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-python -m uvicorn main:app --port 8001 --reload
-# ⚠️  Always use 'python -m uvicorn' NOT 'uvicorn' directly
-# 'uvicorn' alone uses system Python and can't see venv packages
+python -m venv venv
+# Windows:
+venv\Scripts\activate
+# Linux/macOS:
+# source venv/bin/activate
 
-# Frontend (new terminal)
-cd doc-qwen3.5-27b/frontend
+pip install -r requirements.txt
+```
+
+Create env file:
+
+```bash
+cd ..
+cp .env.example .env
+```
+
+Set `HF_TOKEN` in `.env` for real inference.
+
+Start backend:
+
+```bash
+cd backend
+python -m uvicorn main:app --port 8001 --reload
+```
+
+### 2. Frontend
+
+```bash
+cd ../frontend
 npm install
 npm run dev
 ```
 
-Open http://localhost:5173 — upload a PDF, real page images show + mock text below. Full flow works.
+Open `http://localhost:5173`.
 
----
+## API Endpoints
 
-## Step 2 — GPU Workstation Setup (real model)
+### `GET /`
 
-```bash
-# 1. Install GPU libraries (on GPU machine only)
-pip install torch --index-url https://download.pytorch.org/whl/cu124
-pip install "transformers[serving] @ git+https://github.com/huggingface/transformers.git@main"
-pip install torchvision accelerate huggingface_hub
-# Note: pillow, httpx already installed via requirements.txt — no openai needed
+Health endpoint with active runtime mode.
 
-# 2. Start model server (downloads model on first run)
-cd doc-qwen3.5-27b
-bash start_model.sh
+### `POST /process`
 
-# 3. In config.py — set USE_MOCK = False
+Legacy non-streaming endpoint; returns full result when all pages complete.
 
-# 4. Start backend
-cd backend
-python -m uvicorn main:app --port 8001 --reload
-# ⚠️  Always use 'python -m uvicorn' NOT 'uvicorn' directly
+### `POST /process/stream`
 
-# 5. Start frontend
-cd ../frontend
-npm install && npm run dev
-```
+Streaming endpoint used by frontend. Returns NDJSON events:
 
----
+- `started`
+- `pdf_converted`
+- `page_started`
+- `page_completed`
+- `page_error`
+- `finished`
+- `fatal_error`
 
-## Where are model files stored?
+Each page event includes:
 
-```
-~/.cache/huggingface/hub/
-├── models--Qwen--Qwen3.5-27B-FP8/     (~14GB)
-└── models--Qwen--Qwen3.5-122B-A10B/   (~65GB)
-```
+- `page_number`
+- `image_url`
+- `extracted_text`
+- `reasoning_text`
+- `status`
+- `error_message`
 
-Downloaded once. Loaded from cache on every run after.
+## Folder Notes
 
----
+- `doc-qwen3.5-27b/backend/main.py` - streaming and non-streaming API routes.
+- `doc-qwen3.5-27b/backend/model_client.py` - HF inference calls and reasoning parsing.
+- `doc-qwen3.5-27b/backend/mock_client.py` - local mock fallback behavior.
+- `doc-qwen3.5-27b/frontend/src/App.jsx` - stream parsing and live page updates.
+- `doc-qwen3.5-27b/frontend/src/components/PageViewer.jsx` - page card + reasoning popup.
 
-## Pre-download models (optional, before running)
+## Troubleshooting
 
-```bash
-huggingface-cli download Qwen/Qwen3.5-27B-FP8
-huggingface-cli download Qwen/Qwen3.5-122B-A10B
-```
-
----
-
-## No cloud dependencies
-
-This project calls **no external APIs**. Everything runs locally:
-
-```
-React UI → FastAPI backend → httpx POST → localhost:8000 → Qwen model on GPU
-```
-
-`model_client.py` uses plain `httpx` (comes with FastAPI) to call the local
-model server. No `openai` package, no API keys, no internet required at runtime.
-
----
-
-## Common errors
-
-| Error | Cause | Fix |
-|---|---|---|
-| `No module named 'pymupdf'` | Running `uvicorn` instead of `python -m uvicorn` | Use `python -m uvicorn main:app --port 8001 --reload` |
-| `No module named 'fitz'` | Same as above | Same fix |
-| Images not showing | PyMuPDF import failing silently | Same fix — always `python -m uvicorn` |
-| `ModuleNotFoundError` on any package | Wrong Python / venv not active | Run `source venv/bin/activate` first |
-| `[CONNECTION ERROR]` in extracted text | Model server not running | Run `bash start_model.sh` first, then start backend |
-| `[TIMEOUT]` in extracted text | Page image too large | Lower `PDF_DPI` in `config.py` from 200 to 150 |
+- If all pages are mock output, verify `HF_TOKEN` in `.env` and restart backend.
+- If one page fails due to token/context/provider errors, later pages still continue by design.
+- If stream does not update in UI, verify frontend proxy points to backend and `POST /process/stream` returns NDJSON.
